@@ -1,0 +1,14 @@
+# データ・ログ・作業領域・仮想環境はリポジトリに入れない
+data/
+logs/
+work/
+.venv/
+__pycache__/
+*.pyc
+
+# 秘密情報（本来は ~/.secrets/ に置くが、誤って置いた場合の保険）
+.env
+*.env
+credentials/
+*.json
+!prompts/*.json

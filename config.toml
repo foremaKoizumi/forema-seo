@@ -1,0 +1,17 @@
+# forema-seo の設定（秘密情報は書かない。秘密は ~/.secrets/ に置く）
+# パスはリポジトリ直下からの相対パス、または絶対パス
+
+[gsc]
+site_url = "https://fore-ma.com/"
+credentials = "/home/seo/.secrets/gsc-sa.json"
+search_type = "web"
+# GSC が保持する期間。初回はこの範囲で欠けている日を全部取る
+history_months = 16
+# 毎回取り直す直近の日数（確定データが後から更新されることがあるため）
+recheck_days = 10
+row_limit = 25000
+# API 呼び出しの間隔（秒）。page×query の取得は Google 側の負荷上限に当たりやすい
+request_interval_sec = 0.3
+
+[paths]
+db = "data/gsc.sqlite"
