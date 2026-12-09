@@ -3,6 +3,9 @@
 
 [gsc]
 site_url = "https://fore-ma.com/"
+# 認証方式: "oauth"（個人の Google アカウントで認可した更新用トークン）か "service_account"
+auth = "oauth"
+oauth_token = "/home/seo/.secrets/gsc-oauth-token.json"
 credentials = "/home/seo/.secrets/gsc-sa.json"
 search_type = "web"
 # GSC が保持する期間。初回はこの範囲で欠けている日を全部取る

@@ -18,6 +18,7 @@ import argparse
 import time
 from datetime import date, datetime, timedelta
 
+from google.oauth2 import credentials as user_credentials
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -31,13 +32,18 @@ NUM_RETRIES = 5  # 429・5xx・通信エラーは googleapiclient が指数バ�
 class Gsc:
     def __init__(self, cfg: dict):
         g = cfg["gsc"]
-        creds = service_account.Credentials.from_service_account_file(g["credentials"], scopes=SCOPES)
+        if g.get("auth", "service_account") == "oauth":
+            # 更新用トークンからアクセストークンを自動で取り直す（requests が必要）
+            creds = user_credentials.Credentials.from_authorized_user_file(g["oauth_token"], SCOPES)
+            self.account = "OAuth（個人の Google アカウント）"
+        else:
+            creds = service_account.Credentials.from_service_account_file(g["credentials"], scopes=SCOPES)
+            self.account = creds.service_account_email
         self.svc = build("searchconsole", "v1", credentials=creds, cache_discovery=False)
         self.site = g["site_url"]
         self.search_type = g["search_type"]
         self.row_limit = int(g["row_limit"])
         self.interval = float(g["request_interval_sec"])
-        self.account = creds.service_account_email
 
     def sites(self) -> list[dict]:
         return self.svc.sites().list().execute(num_retries=NUM_RETRIES).get("siteEntry", [])
