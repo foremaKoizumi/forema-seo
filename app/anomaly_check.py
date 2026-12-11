@@ -97,10 +97,12 @@ def main() -> None:
         log("通知なし" if not findings else "通知なし（間隔制限）")
         return
 
-    msg = ":rotating_light: *fore-ma.com 検索流入の異常*（GSC 確定データ {} まで・日付は米国太平洋時間）\n".format(last)
+    is_test = args.week_drop is not None or args.day_drop is not None
+    msg = ("【試験・閾値を変更して実行】" if is_test else "") + \
+        ":rotating_light: *fore-ma.com 検索流入の異常*（GSC 確定データ {} まで・日付は米国太平洋時間）\n".format(last)
     msg += "\n".join(f"• {t}" for _, t in to_send)
     sent = deliver(cfg, msg, args.dry_run)
-    if sent:
+    if sent and not is_test:  # 試験の通知は記録しない（本物の通知が間隔制限で止まらないように）
         with conn:
             conn.executemany("INSERT INTO alerts (rule, data_date, sent_at, message) VALUES (?,?,?,?)",
                              [(r, last, now.isoformat(timespec="seconds"), t) for r, t in to_send])
