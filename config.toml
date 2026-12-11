@@ -15,6 +15,43 @@ recheck_days = 10
 row_limit = 25000
 # API 呼び出しの間隔（秒）。page×query の取得は Google 側の負荷上限に当たりやすい
 request_interval_sec = 0.3
+# 生成AI（AI による概要・AI モード）のデータが存在する最初の日（Google の仕様）
+ai_start = "2026-05-18"
 
 [paths]
 db = "data/gsc.sqlite"
+tasks = "tasks.csv"
+watchlist = "watchlist.toml"
+work = "work"
+backup = "backup/gsc"
+
+[slack]
+# SLACK_WEBHOOK_URL=... を書いたファイル（権限600）
+env_file = "/home/seo/.secrets/slack.env"
+
+[anomaly]
+# 直近7日のクリック合計が、その前の7日より何割減ったら通知するか（0.20 = −20%）
+week_drop = 0.20
+# 最新の1日のクリックが、その前7日の平均より何割減ったら通知するか
+day_drop = 0.50
+# GSC の確定データが何日更新されなかったら通知するか（通常は2〜3日遅れ）
+stale_days = 5
+# 同じ種類の通知を、何日間は繰り返さないか
+cooldown_days = 7
+
+[weekly]
+claude_bin = "/home/seo/.local/bin/claude"
+claude_env_file = "/home/seo/.secrets/claude.env"
+model = "opus"
+# 比較の窓（日）。直近 window 日 vs その前の window 日、および前年同期
+window_days = 28
+# 「あと一歩」の対象: 平均順位の範囲と、最低表示回数（window 日の合計）
+near_pos_min = 4.0
+near_pos_max = 20.0
+near_min_impressions = 60
+# 「CTR が低い」ページの最低表示回数（window 日の合計）
+lowctr_min_impressions = 150
+# 各表の最大行数（Claude に渡す量を抑える）
+max_rows = 15
+# 実施から何日たったタスクを効果検証するか（前後それぞれこの日数で比べる）
+verify_days = 28
