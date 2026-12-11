@@ -53,17 +53,23 @@ def main() -> None:
             with open(d / f"{t}.csv.gz", "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as gz:
                 gz.write(buf.getvalue().encode("utf-8"))
         written.append(ym)
-    if not written:
-        log("新しくバックアップする月はありません")
-        return
-    log(f"バックアップを書き出し: {', '.join(written)}")
+    log(f"バックアップを書き出し: {', '.join(written)}" if written else "新しく書き出す月はありません")
     if args.no_push:
         return
 
     def git(*a: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, timeout=300)
-    git("add", "--", str(base.relative_to(ROOT)))
-    if git("commit", "-m", f"GSC データのバックアップ {written[0]}〜{written[-1]}").returncode == 0:
+    rel = str(base.relative_to(ROOT))
+    # 前回 push できなかった分も含め、未コミットのバックアップがあればまとめて反映する
+    pending = sorted({line[3:].split("/")[2] for line in git("status", "--porcelain", "-uall", "--", rel).stdout.splitlines()
+                      if line[3:].count("/") >= 3})
+    if pending:
+        git("add", "--", rel)
+        r = git("commit", "-m", f"GSC データのバックアップ {pending[0]}〜{pending[-1]}")
+        if r.returncode != 0:
+            raise RuntimeError(f"git commit 失敗: {r.stderr[-300:]}")
+    ahead = git("rev-list", "--count", "@{u}..HEAD").stdout.strip()
+    if ahead and ahead != "0":
         r = git("pull", "--rebase", "--autostash")
         if r.returncode != 0:
             git("rebase", "--abort")
@@ -71,7 +77,7 @@ def main() -> None:
         r = git("push")
         if r.returncode != 0:
             raise RuntimeError(f"git push 失敗: {r.stderr[-300:]}")
-        log("GitHub に反映しました")
+        log(f"GitHub に反映しました（{', '.join(pending) or '未 push のコミット'}）")
 
 
 if __name__ == "__main__":

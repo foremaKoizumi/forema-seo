@@ -9,7 +9,7 @@
 使い方:
   python app/anomaly_check.py                 # 通常（cron から）
   python app/anomaly_check.py --dry-run       # 送らずに文面を表示（記録もしない）
-  python app/anomaly_check.py --week-drop 0 --force   # 試験: 必ず通知が出る閾値で、間隔制限も無視
+  python app/anomaly_check.py --week-drop -1 --day-drop -1 --force   # 試験: 必ず通知が出る（実際に送る。間隔制限も無視）
 """
 from __future__ import annotations
 
