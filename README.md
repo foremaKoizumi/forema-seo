@@ -4,15 +4,36 @@ fore-ma.com の SEO 改善を自動化する仕組み。Google Search Console（
 
 - **日次（毎朝 7:00）**: 検索流入に異常がある時だけ Slack `#claude` に通知する（Claude は使わない）
 - **週次（月曜 7:30）**: 改善タスク3〜5件と、実施済みタスクの効果検証を Slack に送り、`tasks.csv` に記録する
+- **承認制の自動実行（週次の直後と、10分ごと）**: 種類が「タイトル変更」のタスクは下書きを Slack に投稿し、
+  担当者が ✅ を付けたものだけ Shopify に反映する。種類が「調査」のタスクは調べた結果を投稿する
 
-Shopify のページやテーマを自動で書き換える処理は持たない（提案まで）。
+Shopify に書き込むのは **ブログ記事の記事タイトル・SEO タイトル・SEO 説明文の3項目だけ**（`app/shopify.py`）。
+本文・URL・商品・価格・コレクション・テーマは書き換えない（提案まで）。設計は `docs/approval_design.md`。
+
+## 承認のしかた（Slack `#claude`）
+
+下書き（:memo:【承認待ち】）に対して、担当者本人（config の `approver_id`）の操作だけが有効:
+
+| 操作 | 結果 |
+|---|---|
+| ✅ を付ける | 10分以内に反映。直前に記事を読み直し、下書きの後に誰かが変えていたら反映しない（競合） |
+| ❌ を付ける | 見送り（タスクも「見送り」） |
+| スレッドに返信 | その指示で下書きを作り直し、同じスレッドに投稿（新しい下書きに ✅ を付ける） |
+| 反映後に ⏪（rewind）を付ける | 7日以内なら元に戻す |
+| 7日放置 | 期限切れ（タスクは「提案」のまま。「T007 をもう一度下書きして」と Claude に頼めば作り直す） |
+
+- 反映は1日最大10件。直近10日以内に更新された記事は下書きしない（効果を待つ）
+- 記録は `changes.csv`（変更前・変更後・日時。GitHub で見られる）。反映すると `tasks.csv` は「実施済み」と実施日が自動で入る
+- 7日を過ぎた後の取り消しは `.venv/bin/python app/changes.py revert C001`（Claude に「C001 を戻して」でもよい）
 
 ## 構成
 
 ```
 cron（ユーザー seo の crontab、時刻は日本時間）
  ├─ 毎日 7:00   bin/run.sh daily  : fetch_gsc.py → anomaly_check.py →（異常時のみ）Slack
- └─ 月曜 7:30   bin/run.sh weekly : fetch_gsc.py → weekly.py（集計 → claude -p → 検査 → Slack・tasks.csv）→ backup.py
+ ├─ 月曜 7:30   bin/run.sh weekly : fetch_gsc.py → weekly.py（集計 → claude -p → 検査 → Slack・tasks.csv）→ backup.py
+ │                                 → draft.py（タイトル変更の下書き・調査報告を Slack へ）
+ └─ 10分ごと    bin/run.sh poll   : approve.py（承認待ちが無ければ何もせず終了。✅ → Shopify に反映）
  失敗したらどのジョブも Slack にエラー通知（ログの末尾つき）
 ```
 
@@ -24,6 +45,13 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 | `app/tasks.py` | `tasks.csv` の読み書き、効果検証の計算、GitHub への反映 |
 | `app/backup.py` | 確定した月の GSC データを `backup/gsc/YYYY-MM/` に書き出して GitHub へ |
 | `app/slack_post.py` | Slack 投稿（`--test` で接続試験） |
+| `app/draft.py` | 下書き作成（種類 title）と調査報告（種類 investigate） |
+| `app/approve.py` | 承認待ちの確認・反映・作り直し・期限切れ・取り消し |
+| `app/shopify.py` | Shopify Admin API。書き込みは記事の3項目だけ |
+| `app/slackbot.py` | Slack bot（foremaseo）としての投稿・リアクションの読み取り |
+| `app/changes.py` | 変更記録 `changes.csv`、手動の取り消し |
+| `prompts/draft_title.md` / `prompts/investigate.md` | 下書き・調査の指示文 |
+| `changes.csv` | 承認制の変更の記録 |
 | `bin/run.sh` | cron の入口（ロック、ログ、失敗通知） |
 | `prompts/weekly.md` | 週次分析の指示文（自由に編集してよい） |
 | `config.toml` | 閾値・期間などの設定 |
@@ -41,7 +69,8 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 /home/seo/.secrets/       秘密情報（権限600、work/ の外。Claude からは読めない）
   gsc-oauth-token.json  GSC 読み取り用の更新用トークン
   claude.env            Claude Code の長期トークン（2026-12-09 発行、1年で失効 → 2027-12 前に再発行）
-  slack.env             Slack の Incoming Webhook URL（SLACK_WEBHOOK_URL=...）
+  slack.env             Slack の Incoming Webhook URL（SLACK_WEBHOOK_URL）と bot トークン（SLACK_BOT_TOKEN）
+  shopify.env           Shopify アプリ forema-seo-bot（Dev Dashboard）の SHOPIFY_SHOP / CLIENT_ID / CLIENT_SECRET
 ```
 
 ## 週次分析で Claude に任せないこと
@@ -64,6 +93,9 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 | サプリ関連の検索語・商品・記事 | `watchlist.toml` |
 | 週次の分析観点・出力の書き方・表記ルール | `prompts/weekly.md` |
 | 週次で使う Claude のモデル | `config.toml` の `[weekly] model` |
+| 承認制の期限・取り消し期間・1日の上限・直近更新の日数・承認者 | `config.toml` の `[approval]` |
+| 承認制を止める | `config.toml` の `[approval] enabled = false` |
+| 下書き・調査の書き方 | `prompts/draft_title.md` / `prompts/investigate.md` |
 | 実行時刻 | VPS で `crontab -e`（ユーザー seo） |
 
 ## タスクの状態を更新する
@@ -85,6 +117,9 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 .venv/bin/python app/weekly.py --dry-run           # 週次を Claude まで通すが、投稿・記録はしない
 .venv/bin/python app/slack_post.py --test          # Slack 接続試験
 bin/run.sh daily                                   # cron と同じ動き（ログは logs/）
+.venv/bin/python app/draft.py T007 --dry-run       # 下書き・調査を表示だけ（--force で直近更新の記事も対象）
+.venv/bin/python app/draft.py T007                 # 下書き・調査を Slack に投稿
+.venv/bin/python app/changes.py list               # 承認制の変更の一覧
 ```
 
 ## トラブル時の確認手順
@@ -99,7 +134,10 @@ bin/run.sh daily                                   # cron と同じ動き（ロ�
 4. **「Slack 投稿に失敗」**: Webhook URL が無効化された可能性。Slack で再発行して `~/.secrets/slack.env` を書き換える
 5. **「GSC の確定データが○日前で止まっています」**: まず `fetch_gsc.py --check`。通るなら GSC 側の遅延（数日続くことがある）
 6. **「git push 失敗」**（tasks.csv・バックアップ）: GitHub 上の編集と衝突した可能性。VPS で `git status` と `git pull` を確認
-7. **週次の :warning:（自動検査で解消しなかった点）**: `work/weekly_input_<日付>.md`（Claude に渡した表）と
+7. **Shopify のエラー（トークン取得に失敗 401 など）**: Dev Dashboard でアプリ forema-seo-bot のシークレットを
+   作り直した／アンインストールした可能性。`~/.secrets/shopify.env` を置き直す
+8. **承認の処理（poll）の失敗**: 同じ失敗の通知は6時間に1回まで。ログは `logs/YYYYMMDD_poll.log`（何も無い時は書かない）
+9. **週次の :warning:（自動検査で解消しなかった点）**: `work/weekly_input_<日付>.md`（Claude に渡した表）と
    `work/weekly_output_<日付>.json` を見比べる
 
 ## GSC データ（`data/gsc.sqlite`）

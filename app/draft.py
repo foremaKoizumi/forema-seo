@@ -227,7 +227,8 @@ def draft_text(row: dict, task: dict, warns: list[str], expires: str, redo: bool
 def new_change_row(rows: list[dict], task: dict, art: dict, d: dict, warns: list[str]) -> dict:
     row = {k: "" for k in C.FIELDS}
     row.update(change_id=C.next_id(rows), task_id=task["id"], article_id=art["id"], url=art["url"], status=C.PENDING,
-               reason=d["reason"] + (f"（{', '.join(d.get('evidence_ids', []))}）" if d.get("evidence_ids") else ""),
+               reason=d["reason"] + (f"（{', '.join(d['evidence_ids'])}）" if d.get("evidence_ids")
+                                     and not all(i in d["reason"] for i in d["evidence_ids"]) else ""),
                warnings="；".join(warns), posted_at=C.now())
     for f in C.SEO_FIELDS:
         row[f"{f}_before"] = art[f] or ""
@@ -272,6 +273,9 @@ def check_report(d: dict, ids: set[str], known: set[str]) -> list[str]:
     problems = []
     if not str(d.get("summary", "")).strip():
         problems.append("summary が空です")
+    for f, mx in (("findings", 5), ("likely_causes", 3), ("next_steps", 3)):
+        if len(d.get(f, [])) > mx:
+            problems.append(f"{f} が {len(d[f])} 件あります（最大{mx}件）")
     texts = [str(d.get("summary", ""))] + [str(x) for x in d.get("findings", [])] + \
             [str(x) for x in d.get("likely_causes", [])] + [str((x or {}).get("action", "")) for x in d.get("next_steps", [])]
     for s in texts:
