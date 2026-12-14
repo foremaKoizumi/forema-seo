@@ -21,6 +21,7 @@ from datetime import datetime
 from dotenv import dotenv_values
 
 import tasks as T
+from checks import notation_problems, numbers, unknown_numbers
 from common import (JST, connect_db, deliver, load_config, load_watchlist, log, pct, resolve, shift)
 
 # ---------------------------------------------------------------- 集計
@@ -279,6 +280,18 @@ class Builder:
             txt.append("- 両期間とも検索での表示なし: " + "、".join(silent))
         self.add("\n".join(txt))
 
+    # --- 最近更新した記事（Shopify）
+    def sec_recent(self, recent: list[dict] | None, days: int) -> None:
+        txt = [f"## R: 直近{days}日以内に Shopify で更新された記事（効果が出る前なので、タイトル・説明文の変更を重ねて提案しない）"]
+        if recent is None:
+            txt.append("- Shopify から取得できませんでした（この週は確認なし）")
+        elif not recent:
+            txt.append("- なし")
+        else:
+            txt.append(self.table(["ページ", "記事タイトル", "更新日時(UTC)"],
+                                  [[r["url"], r["title"], r["updated_at"]] for r in recent], "R"))
+        self.add("\n".join(txt))
+
     # --- タスク
     def sec_tasks(self, rows: list[dict], verified: dict[str, str]) -> None:
         txt = ["## T: 効果検証（実施日の前後を Python で比較済み）"]
@@ -294,7 +307,7 @@ class Builder:
         txt.append("\n## タスクの一覧（未完了・直近、重複提案を避けるため）")
         if open_rows:
             for r in open_rows:
-                txt.append(f"- {r['id']}（{r['status']}、{r['proposed_date']}）{r['title']} / 対象 {r['target_page'] or '-'}"
+                txt.append(f"- {r['id']}（{r['status']}、{r['proposed_date']}、{r['kind'] or '-'}）{r['title']} / 対象 {r['target_page'] or '-'}"
                            f" / 検索語 {r['target_query'] or '-'}")
         else:
             txt.append("- なし")
@@ -331,16 +344,6 @@ def extract_json(text: str) -> dict:
     return json.loads(raw)
 
 
-NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
-ALLOWED_KIN = ["酪酸産生菌", "乳酸菌", "ビフィズス菌", "酪酸菌", "腸球菌", "善玉菌", "悪玉菌", "日和見菌",
-               "らせん菌", "大腸菌", "納豆菌", "酵母菌", "麹菌", "芽胞菌", "フェカリス菌",
-               "真菌", "抗菌", "殺菌", "除菌", "滅菌", "無菌", "雑菌", "菌活", "細菌"]
-
-
-def numbers(text: str) -> set[str]:
-    return {n.replace(",", "") for n in NUM_RE.findall(text)}
-
-
 def check(result: dict, ids: dict, source: str) -> list[str]:
     """不合格の理由の一覧（空なら合格）。"""
     problems = []
@@ -356,29 +359,25 @@ def check(result: dict, ids: dict, source: str) -> list[str]:
                 problems.append(f"タスク{k}: {f} が空です")
         if not (t.get("target_page") or t.get("target_query")):
             problems.append(f"タスク{k}: target_page と target_query の両方が空です")
+        if t.get("kind") not in T.KINDS:
+            problems.append(f"タスク{k}: kind は {'/'.join(T.KINDS)} のどれか（今は {t.get('kind')!r}）")
         bad = [i for i in t.get("evidence_ids", []) if i not in ids]
         if not t.get("evidence_ids"):
             problems.append(f"タスク{k}: evidence_ids が空です")
         elif bad:
             problems.append(f"タスク{k}: データに無い ID {bad}")
         for f in ("evidence", "expected_effect"):
-            unknown = [n for n in numbers(str(t.get(f, ""))) if n not in known and not (n.isdigit() and int(n) <= 31)]
+            unknown = unknown_numbers(str(t.get(f, "")), known)
             if unknown:
                 problems.append(f"タスク{k}の{f}: データに無い数値 {unknown}")
-    unknown = [n for n in numbers(str(result.get("summary", ""))) if n not in known and not (n.isdigit() and int(n) <= 31)]
+    unknown = unknown_numbers(str(result.get("summary", "")), known)
     if unknown:
         problems.append(f"summary: データに無い数値 {unknown}")
     # 表記ルール: 引用（「」“”""``）と決まった言い方を除いて「菌」が残っていたら違反
     texts = [str(result.get("summary", ""))] + [str(t.get(f, "")) for t in tasks
                                                 for f in ("title", "evidence", "action", "expected_effect")]
     texts += [str(v) for v in (result.get("verification_comments") or {}).values()]
-    for s in texts:
-        s2 = re.sub(r"「[^」]*」|“[^”]*”|\"[^\"]*\"|`[^`]*`", "", s)
-        for a in ALLOWED_KIN:
-            s2 = s2.replace(a, "")
-        if "菌" in s2:
-            frag = s[max(0, s.find("菌") - 8): s.find("菌") + 4]
-            problems.append(f"表記ルール違反（細菌は「細菌」と書く）: …{frag}…")
+    problems += notation_problems(texts)
     return problems
 
 
@@ -397,7 +396,8 @@ def slack_text(b: Builder, result: dict, ids: list[str], verified: dict, rows: l
     for tid, t in zip(ids, result["tasks"]):
         target = " ／ ".join(x for x in (f"`{t['target_page']}`" if t.get("target_page") else "",
                                          f"検索語「{t['target_query']}」" if t.get("target_query") else "") if x)
-        out += [f"*{tid}. {t['title']}*（{t.get('area', '')}）",
+        kind = T.normalize_kind(t.get("kind", ""), t.get("target_page", ""))
+        out += [f"*{tid}. {t['title']}*（{t.get('area', '')}／{T.KIND_LABEL[kind]}）",
                 f"対象: {target}", f"根拠: {t['evidence']}", f"作業: {t['action']}", f"期待効果: {t['expected_effect']}", ""]
     if verified:
         out.append(":mag: *実施済みタスクの効果検証*（実施日の前後{}日を比較）".format(b.cfg["weekly"]["verify_days"]))
@@ -406,10 +406,23 @@ def slack_text(b: Builder, result: dict, ids: list[str], verified: dict, rows: l
             t = next(r for r in rows if r["id"] == tid)
             out.append(f"• {tid}「{t['title']}」 {eff}" + (f"\n　→ {comments[tid]}" if comments.get(tid) else ""))
         out.append("")
-    out.append("_タスクを実施したら、ID と実施日を Claude に伝えるか GitHub の tasks.csv を更新してください（README 参照）。_")
+    out.append("_「タイトル変更・承認制」は続けて下書きを投稿します（✅ で反映）。「調査」は調べた結果を投稿します。"
+               "それ以外を実施したら、ID と実施日を Claude に伝えるか GitHub の tasks.csv を更新してください（README 参照）。_")
     if warnings:
         out.append(":warning: 自動検査で解消しなかった点（数値は元データで確認してください）: " + "；".join(warnings))
     return "\n".join(out)
+
+
+def recent_articles(cfg: dict) -> list[dict] | None:
+    """直近 recent_update_days 日に更新された記事。Shopify に繋がらなくても週次は止めない。"""
+    from datetime import timedelta, timezone
+    try:
+        from shopify import Shopify
+        since = datetime.now(timezone.utc) - timedelta(days=int(cfg["approval"]["recent_update_days"]))
+        return Shopify(cfg).recently_updated_articles(since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except Exception as e:  # noqa: BLE001
+        log(f"Shopify の更新記事を取得できませんでした（続行）: {e}")
+        return None
 
 
 def main() -> None:
@@ -442,6 +455,7 @@ def main() -> None:
     b.sec_declines()
     b.sec_supplement()
     b.sec_watch()
+    b.sec_recent(recent_articles(cfg), int(cfg["approval"]["recent_update_days"]))
     b.sec_tasks(rows, verified)
     source = b.text()
 
@@ -483,7 +497,8 @@ def main() -> None:
     today = datetime.now(JST).strftime("%Y-%m-%d")
     for tid, t in zip(new_ids, result["tasks"]):
         rows.append({**{k: "" for k in T.FIELDS}, "id": tid, "proposed_date": today, "title": t["title"],
-                     "area": t.get("area", ""), "target_page": t.get("target_page", ""),
+                     "area": t.get("area", ""), "kind": T.normalize_kind(t.get("kind", ""), t.get("target_page", "")),
+                     "target_page": t.get("target_page", ""),
                      "target_query": t.get("target_query", ""),
                      "evidence": f"{t['evidence']}（{', '.join(t.get('evidence_ids', []))}）",
                      "action": t["action"], "expected_effect": t["expected_effect"], "status": T.STATUS_PROPOSED})

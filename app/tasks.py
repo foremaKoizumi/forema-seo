@@ -11,10 +11,26 @@ from pathlib import Path
 
 from common import ROOT, log, pct, s2d, shift
 
-FIELDS = ["id", "proposed_date", "title", "area", "target_page", "target_query",
+FIELDS = ["id", "proposed_date", "title", "area", "kind", "target_page", "target_query",
           "evidence", "action", "expected_effect",
           "status", "done_date", "verified_date", "effect", "note"]
 STATUS_PROPOSED, STATUS_DONE, STATUS_SKIPPED = "提案", "実施済み", "見送り"
+# 種類: title=記事のタイトル・説明文の変更（承認制で自動反映）／investigate=原因調査（報告のみ）
+#       body=本文の加筆・見出し・記事間リンク／product=商品・コレクション／other=その他（いずれも提案のみ）
+KINDS = ("title", "investigate", "body", "product", "other")
+KIND_LABEL = {"title": "タイトル変更・承認制", "investigate": "調査", "body": "本文・提案のみ",
+              "product": "商品・提案のみ", "other": "提案のみ"}
+
+
+def normalize_kind(kind: str, target_page: str) -> str:
+    """Claude が付けた種類を、対象 URL と突き合わせて決める（記事以外は title にしない）。"""
+    kind = (kind or "").strip().lower()
+    if kind not in KINDS:
+        kind = "other"
+    is_article = target_page.startswith("/blogs/") and target_page.count("/") >= 3
+    if kind == "title" and not is_article:
+        kind = "product" if target_page.startswith(("/products/", "/collections/")) else "other"
+    return kind
 
 
 def load(path: Path) -> list[dict]:
@@ -100,15 +116,17 @@ def verify(conn, task: dict, days: int, last_date: str) -> str | None:
     return "／".join(parts)
 
 
-def git_sync(path: Path, message: str) -> bool:
+def git_sync(paths: Path | list[Path], message: str) -> bool:
     """tasks.csv などを GitHub に反映する。人が GitHub 上で編集した分は先に取り込む。"""
     def git(*a: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, timeout=120)
 
-    rel = str(path.relative_to(ROOT))
-    if not git("status", "--porcelain", "--", rel).stdout.strip():
+    paths = paths if isinstance(paths, list) else [paths]
+    rels = [str(p.relative_to(ROOT)) for p in paths]
+    rel = ", ".join(rels)
+    if not git("status", "--porcelain", "--", *rels).stdout.strip():
         return True
-    git("add", "--", rel)
+    git("add", "--", *rels)
     r = git("commit", "-m", message)
     if r.returncode != 0:
         log(f"git commit 失敗: {r.stderr.strip()[:300]}")

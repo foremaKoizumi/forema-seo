@@ -24,10 +24,30 @@ tasks = "tasks.csv"
 watchlist = "watchlist.toml"
 work = "work"
 backup = "backup/gsc"
+changes = "changes.csv"
 
 [slack]
 # SLACK_WEBHOOK_URL=... を書いたファイル（権限600）
 env_file = "/home/seo/.secrets/slack.env"
+
+[shopify]
+# SHOPIFY_SHOP / SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET を書いたファイル（権限600。Dev Dashboard のアプリ forema-seo-bot）
+env_file = "/home/seo/.secrets/shopify.env"
+
+[approval]
+# 承認制の自動実行（記事のタイトル・SEO タイトル・SEO 説明文だけ。docs/approval_design.md）
+enabled = true
+# 投稿先（#claude、非公開チャンネル）と、✅ が有効な人（担当者の Slack ユーザー ID）
+channel_id = "C0B3FRBN4P8"
+approver_id = "UCS3ZTWL9"
+# 承認待ちが期限切れになるまでの日数
+expire_days = 7
+# 反映後、⏪ で元に戻せる日数
+revert_days = 7
+# 1日に反映できる最大件数
+max_apply_per_day = 10
+# この日数以内に Shopify で更新された記事は、新しい下書きの対象にしない（効果が出る前に重ねて変えない）
+recent_update_days = 10
 
 [anomaly]
 # 直近7日のクリック合計が、その前の7日より何割減ったら通知するか（0.20 = −20%）
