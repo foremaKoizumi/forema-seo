@@ -20,6 +20,12 @@
 - summary は2〜3文。findings は最大5件、likely_causes は最大3件、next_steps は最大3件。各項目は1〜2文
 - 重要度の高いものから並べ、細かい数値の羅列は避ける（根拠の数値は1項目に2〜3個まで）
 
+# 次の手の種類（kind）
+- title: ブログ記事（/blogs/…/…）の記事タイトル・SEO タイトル・SEO 説明文の変更。**この種類は担当者の承認制で自動的に改善案（下書き）が作られる**ので、
+  材料から変更が有効と言える時だけ選び、target_page に記事のパスを必ず書く。最大1件
+- body: 記事本文の加筆など ／ product: 商品・コレクション・ホームなど記事以外のページ ／ other: その他 ／ check: 担当者が確かめること
+- 変化が1週だけで原因がはっきりしない時は、ページを変える手（title など）を出さず、check で様子を見る手にする
+
 # 出力
 次の JSON だけを ```json のコードブロックで出力する。
 
@@ -28,7 +34,7 @@
   "summary": "結論を2〜3文で（数値は材料から引用）",
   "findings": ["分かったこと（数値と ID を添えて）"],
   "likely_causes": ["考えられる原因（確からしさも書く）"],
-  "next_steps": [{"kind": "title | body | product | other | check", "action": "次にやるとよいこと"}],
+  "next_steps": [{"kind": "title | body | product | other | check", "target_page": "対象のパス（無ければ空文字）", "action": "次にやるとよいこと"}],
   "evidence_ids": ["G1", "P2"]
 }
 ```

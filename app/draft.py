@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import changes as C
 import tasks as T
 from checks import claim_warnings, notation_problems, numbers, unknown_numbers
-from common import JST, connect_db, load_config, log, pct, resolve, shift
+from common import JST, connect_db, load_config, log, normpage, pct, resolve, shift
 from shopify import FIELD_LABEL, Shopify, body_text, headings
 from slackbot import SlackBot
 from weekly import call_claude, extract_json, f_ctr, f_pos
@@ -288,7 +288,33 @@ def check_report(d: dict, ids: set[str], known: set[str]) -> list[str]:
     return problems + notation_problems(texts)
 
 
-def do_investigate(cfg, conn, shop, bot, task, dry_run) -> str:
+ARTICLE_RE = r"/blogs/[^/]+/[^/]+/?"
+
+
+def title_steps(d: dict) -> list[dict]:
+    """調査報告の次の手のうち、ブログ記事のタイトル・説明文の変更（自動で下書きにつなげるもの）。最大1件。"""
+    import re
+    out = []
+    for x in d.get("next_steps", []) or []:
+        page = normpage((x or {}).get("target_page") or "") or ""
+        if (x or {}).get("kind") == "title" and re.fullmatch(ARTICLE_RE, page):
+            out.append({**x, "target_page": page.rstrip("/")})
+    return out[:1]
+
+
+def followup_task(trows: list[dict], task: dict, d: dict, step: dict) -> dict:
+    """調査の結果から、タイトル変更のタスクを作る（tasks.csv に追加する行）。"""
+    tid = T.next_ids(trows, 1)[0]
+    same_page = step["target_page"] == normpage(task["target_page"] or "")
+    return {**{k: "" for k in T.FIELDS}, "id": tid, "proposed_date": datetime.now(JST).strftime("%Y-%m-%d"),
+            "title": f"{task['id']} の調査から: 記事のタイトル・説明文を改善", "area": task["area"], "kind": "title",
+            "target_page": step["target_page"], "target_query": task["target_query"] if same_page else "",
+            "evidence": f"{task['id']} の調査報告: {d.get('summary', '')}"[:500],
+            "action": step.get("action", ""), "expected_effect": f"{task['id']} の調査報告にもとづく改善",
+            "status": T.STATUS_PROPOSED, "note": f"{task['id']} の調査から自動で追加"}
+
+
+def do_investigate(cfg, conn, shop, bot, task, trows, crow, dry_run) -> list[str]:
     m = Material(conn, cfg)
     page, query = task["target_page"], task["target_query"]
     m.site_total()
@@ -336,18 +362,33 @@ def do_investigate(cfg, conn, shop, bot, task, dry_run) -> str:
            f"> {d['summary']}", "*分かったこと*"] + [f"• {x}" for x in d.get("findings", [])]
     if d.get("likely_causes"):
         out += ["*考えられる原因*"] + [f"• {x}" for x in d["likely_causes"]]
+    steps = title_steps(d)
     if d.get("next_steps"):
-        out += ["*次の手*"] + [f"• {x.get('action', '')}" for x in d["next_steps"]]
+        out += ["*次の手*"]
+        for x in d["next_steps"]:
+            auto = steps and x.get("action") == steps[0].get("action")
+            out.append(f"• {x.get('action', '')}" + ("（→ 改善案の下書きを続けて投稿します）" if auto else ""))
     if problems:
         out.append(":warning: 自動検査で解消しなかった点（数値は元データで確認してください）: " + "；".join(problems))
-    out.append("_ページは変更していません。次の手を進める場合は Claude に伝えてください。_")
+    out.append("_ページは変更していません。記事のタイトル・説明文の変更は改善案として続けて投稿します（✅ で反映）。"
+               "それ以外の次の手を進める場合は Claude に伝えてください。_")
     text = "\n".join(out)
+    results = []
     if dry_run:
         print("----- 調査報告（dry-run）-----\n" + text)
-        return f"{task['id']}: 調査報告を表示（dry-run）"
-    bot.post(text)
-    task["note"] = (task["note"] + f" 調査報告 {stamp}").strip()
-    return f"{task['id']}: 調査報告を投稿"
+        results.append(f"{task['id']}: 調査報告を表示（dry-run）")
+    else:
+        bot.post(text)
+        task["note"] = (task["note"] + f" 調査報告 {stamp}").strip()
+        results.append(f"{task['id']}: 調査報告を投稿")
+    # 記事のタイトル・説明文を変えるべきと分かったら、タスクを作って改善案（下書き）まで続ける
+    for step in steps:
+        nt = followup_task(trows, task, d, step)
+        if not dry_run:
+            trows.append(nt)
+        results.append(f"{task['id']} → {nt['id']} を追加（{nt['target_page']}）")
+        results.append(do_title(cfg, conn, shop, bot, nt, crow, False, dry_run))
+    return results
 
 
 # ---------------------------------------------------------------- 入口
@@ -391,7 +432,7 @@ def main() -> None:
         elif t["kind"] == "investigate":
             if not args.task_ids and "調査報告" in t["note"]:
                 continue
-            results.append(do_investigate(cfg, conn, shop, bot, t, args.dry_run))
+            results.extend(do_investigate(cfg, conn, shop, bot, t, trows, crow, args.dry_run))
         else:
             results.append(f"{t['id']}: 種類が「{t['kind'] or '未設定'}」のため対象外（title か investigate のみ）")
         log(results[-1])
