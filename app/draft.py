@@ -188,6 +188,8 @@ def check_draft(d: dict, art: dict, ids: set[str], known: set[str]) -> tuple[lis
             problems.append(f"{f}: 材料に無い数値 {u}")
     problems += notation_problems([d["title"], d["seo_title"], d["seo_description"], d["reason"]])
     warns += claim_warnings([d["title"], d["seo_title"], d["seo_description"]])
+    if any(b in d["seo_title"].lower() for b in ("forema", "フォレマ")):
+        problems.append("SEO タイトルにブランド名があります（テーマが末尾に「 – Forema - フォレマ」を付けるので二重になる）")
     if not 25 <= len(d["seo_title"]) <= 40:
         warns.append(f"SEO タイトルが {len(d['seo_title'])}字（目安 25〜40字）")
     if not 70 <= len(d["seo_description"]) <= 120:
