@@ -101,6 +101,27 @@ class Material:
         self.parts.append(f"## 週ごとの推移: {label}（直近{weeks}週）\n"
                           + self.table(["週", "クリック", "表示回数", "CTR", "平均順位"], rows, prefix))
 
+    def daily(self, page: str = "", query: str = "", days: int = 14) -> None:
+        """直近 days 日の日別。1日だけの変動か、続いている変化かを見分けるため。"""
+        s = shift(self.last, -(days - 1))
+        if query:
+            sql = ("SELECT date, SUM(clicks), SUM(impressions), SUM(position*impressions) FROM query_page_daily "
+                   "WHERE date BETWEEN ? AND ? AND query = ?" + (" AND normpage(page) = ?" if page else "") + " GROUP BY date")
+            got = {d: (c, i, pw) for d, c, i, pw in self.q(sql, (s, self.last, query, page) if page else (s, self.last, query))}
+        else:
+            got = {d: (c, i, pw) for d, c, i, pw in self.q(
+                "SELECT date, SUM(clicks), SUM(impressions), SUM(position*impressions) FROM page_daily "
+                "WHERE date BETWEEN ? AND ? AND normpage(page) = ? GROUP BY date", (s, self.last, page))}
+        rows = []
+        for k in range(days):
+            d = shift(s, k)
+            c, i, pw = got.get(d, (0, 0, None))
+            rows.append([d, int(c or 0), int(i or 0), f_pos(pw, i)])
+        label = f"検索語「{query}」" if query else f"ページ {page}"
+        prefix = "DQ" if query else "DP"
+        self.parts.append(f"## 日別の推移: {label}（直近{days}日。1日だけの変動か、続いている変化かを見る）\n"
+                          + self.table(["日付", "クリック", "表示回数", "平均順位"], rows, prefix))
+
     def query_pages(self, query: str, limit: int = 10) -> None:
         rows = self.q("""
             SELECT normpage(page) p,
@@ -291,6 +312,28 @@ def check_report(d: dict, ids: set[str], known: set[str]) -> list[str]:
 ARTICLE_RE = r"/blogs/[^/]+/[^/]+/?"
 
 
+def live_meta(path: str) -> dict | None:
+    """公開ページの <title> と meta description（読むだけ）。取れなければ None。"""
+    import html
+    import re
+    from urllib.parse import quote
+
+    import requests
+    try:
+        r = requests.get("https://fore-ma.com" + quote(path, safe="/"), timeout=20,
+                         headers={"User-Agent": "Mozilla/5.0 (compatible; forema-seo)"})
+        if r.status_code != 200:
+            log(f"公開ページの取得に失敗（続行）: HTTP {r.status_code} {path}")
+            return None
+        t = re.search(r"<title[^>]*>(.*?)</title>", r.text, re.S | re.I)
+        d = re.search(r'<meta\s+name="description"\s+content="([^"]*)"', r.text, re.I)
+        clean = (lambda x: html.unescape(re.sub(r"\s+", " ", x)).strip())
+        return {"title": clean(t.group(1)) if t else "（なし）", "description": clean(d.group(1)) if d else "（なし）"}
+    except requests.RequestException as e:
+        log(f"公開ページの取得に失敗（続行）: {e}")
+        return None
+
+
 def title_steps(d: dict) -> list[dict]:
     """調査報告の次の手のうち、ブログ記事のタイトル・説明文の変更（自動で下書きにつなげるもの）。最大1件。"""
     import re
@@ -322,9 +365,11 @@ def do_investigate(cfg, conn, shop, bot, task, trows, crow, dry_run) -> list[str
     if page:
         m.page_total(page)
         m.weekly_trend(page=page)
+        m.daily(page=page)
         m.page_queries(page, 15)
     if query:
         m.weekly_trend(query=query)
+        m.daily(query=query)
         m.query_pages(query)
     info = None
     if page:
@@ -335,6 +380,11 @@ def do_investigate(cfg, conn, shop, bot, task, trows, crow, dry_run) -> list[str
     info_txt = ("# ページの現在の状態（Shopify）\n" + "\n".join(
         f"- {k}: " + ("\n" + "\n".join(f"  - {h}" for h in v) if isinstance(v, list) else str(v))
         for k, v in info.items())) if info else "# ページの現在の状態（Shopify）\n- 取得なし（記事・商品・コレクション以外、または見つからない）"
+    if page:
+        live = live_meta(page)
+        info_txt += ("\n\n# 公開ページの実際の表示（いま fore-ma.com が返している HTML）\n"
+                     + (f"- title: {live['title']}\n- meta description: {live['description']}" if live
+                        else "- 取得できませんでした"))
     prompt = (resolve("prompts/investigate.md").read_text(encoding="utf-8") + "\n\n" + task_block(task) + "\n\n"
               + info_txt + "\n\n# 材料（GSC 確定データ。日付は米国太平洋時間）\n" + m.text())
     known = numbers(prompt)
