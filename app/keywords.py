@@ -46,7 +46,7 @@ def collect_reviews(shop: Shopify) -> tuple[list[dict], dict[str, dict]]:
     reviews, products = {}, {}
     for p in shop.products_with_reviews():
         if p["onlineStoreUrl"]:
-            products[p["handle"]] = {"id": str(p["legacyResourceId"]), "title": p["title"]}
+            products[p["handle"]] = {"id": str(p["legacyResourceId"]), "title": p["title"], "seo_title": p["seo"]["title"] or ""}
         for r in json.loads(p["reviews"]["value"]) if p["reviews"] else []:
             if not r.get("is_publish"):
                 continue
@@ -204,8 +204,12 @@ def select(cfg: dict, cands: list[dict], products: dict, shop: Shopify) -> list[
         return []
     k = cfg["keywords"]
     ids = {f"K{i:02d}": c for i, c in enumerate(cands, 1)}
-    pages = {f"/products/{h}": p["title"] for h, p in products.items()}
-    cols = {f"/collections/{c['handle']}": c["title"] for c in shop.collections() if not c["title"].startswith("__")}
+    def with_seo(title: str, seo: str | None) -> str:
+        return f"{title}（SEOタイトル: {seo or '未設定'}）"
+
+    pages = {f"/products/{h}": with_seo(p["title"], p["seo_title"]) for h, p in products.items()}
+    cols = {f"/collections/{c['handle']}": with_seo(c["title"], c["seo"]["title"])
+            for c in shop.collections() if not c["title"].startswith("__")}
     arts = {a["url"]: a["title"] for a in shop.article_titles()}
     allowed = {"product": pages, "collection": cols, "article_add": arts, "article_new": {}}
 

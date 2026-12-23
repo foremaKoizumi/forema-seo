@@ -99,19 +99,19 @@ def main() -> None:
                         dirty.append(cid)
                     continue
                 shop = shop or Shopify(cfg)
-                art = shop.article_by_id(row["article_id"])
+                art = shop.item_by_id(row["article_id"])
                 fields = list(C.changed_fields(row))
                 row["decided_at"] = C.now()
                 if not art:
                     row["status"] = C.FAILED
-                    reply(row, f":warning: {cid}: 記事が見つかりません（削除された可能性）。反映していません")
+                    reply(row, f":warning: {cid}: ページが見つかりません（削除された可能性）。反映していません")
                 elif not C.matches(art, C.before(row), fields):
                     row["status"] = C.CONFLICT
-                    reply(row, f":warning: {cid}: 下書きの後に記事が変更されていたため、反映していません。"
+                    reply(row, f":warning: {cid}: 下書きの後にページが変更されていたため、反映していません。"
                                "必要なら「{0} をもう一度下書きして」と Claude に伝えてください".format(row["task_id"]))
                 else:
-                    shop.update_article_seo(row["article_id"], C.changed_fields(row), art)
-                    art2 = shop.article_by_id(row["article_id"])
+                    shop.update_seo(row["article_id"], C.changed_fields(row), art)
+                    art2 = shop.item_by_id(row["article_id"])
                     if C.matches(art2, C.after(row), fields):
                         row["status"], row["applied_at"] = C.APPLIED, C.now()
                         set_task(row["task_id"], status=T.STATUS_DONE, done_date=today)
@@ -131,12 +131,12 @@ def main() -> None:
             if new:
                 from draft import draft_text, expires_label, make_draft, new_change_row
                 shop = shop or Shopify(cfg)
-                art = shop.article_by_id(row["article_id"])
+                art = shop.item_by_id(row["article_id"])
                 last_ts = max((m["ts"] for m in new), key=float)
                 row["handled_reply_ts"] = last_ts
                 if not art:
                     row["status"] = C.FAILED
-                    reply(row, f":warning: {cid}: 記事が見つからないため作り直せません")
+                    reply(row, f":warning: {cid}: ページが見つからないため作り直せません")
                     dirty.append(cid)
                     continue
                 feedback = "\n".join(m["text"] for m in sorted(new, key=lambda m: float(m["ts"])))

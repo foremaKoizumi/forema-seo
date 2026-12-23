@@ -77,13 +77,13 @@ def matches(article: dict, values: dict, fields) -> bool:
 def revert(cfg: dict, row: dict, shop) -> str:
     """反映済みの変更を元に戻す。戻せたら空文字、戻せなければ理由。"""
     fields = [f for f in SEO_FIELDS if row[f"{f}_after"] != row[f"{f}_before"]]
-    art = shop.article_by_id(row["article_id"])
+    art = shop.item_by_id(row["article_id"])
     if not art:
-        return "記事が見つかりません（削除された可能性）"
+        return "ページが見つかりません（削除された可能性）"
     if not matches(art, after(row), fields):
-        return "反映後に記事が変更されているため、自動では戻しません"
-    shop.update_article_seo(row["article_id"], {f: row[f"{f}_before"] for f in fields}, art)
-    art2 = shop.article_by_id(row["article_id"])
+        return "反映後にページが変更されているため、自動では戻しません"
+    shop.update_seo(row["article_id"], {f: row[f"{f}_before"] for f in fields}, art)
+    art2 = shop.item_by_id(row["article_id"])
     if not matches(art2, before(row), fields):
         return "戻した後の値が一致しません（Shopify で確認してください）"
     return ""

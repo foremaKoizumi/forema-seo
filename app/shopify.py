@@ -1,14 +1,12 @@
-"""Shopify Admin API（読み取りと、記事のタイトル・説明文だけの書き込み）。
+"""Shopify Admin API（読み取りと、タイトル・説明文だけの書き込み）。
 
 認証は Dev Dashboard のアプリ forema-seo-bot の client credentials grant（24時間有効のトークンをその都度取る）。
 鍵は ~/.secrets/shopify.env（SHOPIFY_SHOP / SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET）。
 
-**書き込みはこのファイルの update_article_seo() だけ。** 変えられるのは記事の
-  - 記事タイトル（title）
-  - SEO タイトル（metafield global.title_tag）
-  - SEO 説明文（metafield global.description_tag）
-の3項目に限る。URL・本文・公開状態・商品・価格・コレクション・テーマを変える命令はここに無く、汎用の書き込み口も作らない。
-アプリには商品の編集権限も付いているが（将来用）、このプログラムからは使わない。
+**書き込みはこのファイルの update_seo() だけ。** 変えられるのは
+  - 記事: 記事タイトル・SEO タイトル・SEO 説明文
+  - 商品・コレクション: SEO タイトル・SEO 説明文（write_products の権限が要る）
+に限る。URL・本文・公開状態・商品名・価格・在庫・コレクション名・テーマを変える命令はここに無く、汎用の書き込み口も作らない。
 """
 from __future__ import annotations
 
@@ -111,6 +109,37 @@ class Shopify:
         d = self._gql("query($id: ID!) { article(id: $id) { %s } }" % ARTICLE_FIELDS, {"id": gid})
         return self._article(d["article"]) if d.get("article") else None
 
+    # 商品・コレクションも、記事と同じ形（id・url・title・seo_title・seo_description・body）で返す
+    _SHOP_FIELDS = "id handle title updatedAt descriptionHtml seo { title description }"
+
+    @staticmethod
+    def _shop_item(node: dict) -> dict:
+        kind = "products" if node["id"].startswith("gid://shopify/Product/") else "collections"
+        return {"id": node["id"], "handle": node["handle"], "url": f"/{kind}/{node['handle']}",
+                "updated_at": node["updatedAt"], "body": node.get("descriptionHtml") or "", "title": node["title"],
+                "seo_title": node["seo"]["title"] or "", "seo_description": node["seo"]["description"] or ""}
+
+    def item_by_path(self, path: str) -> dict | None:
+        m = re.fullmatch(r"/(products|collections)/([^/]+)/?", path or "")
+        if not m:
+            return self.article_by_path(path)
+        field = "productByIdentifier" if m[1] == "products" else "collectionByIdentifier"
+        d = self._gql("query($h: String!) { x: %s(identifier: {handle: $h}) { %s } }" % (field, self._SHOP_FIELDS), {"h": m[2]})
+        return self._shop_item(d["x"]) if d.get("x") else None
+
+    def item_by_id(self, gid: str) -> dict | None:
+        kind = gid.split("/")[3] if gid.startswith("gid://shopify/") else ""
+        if kind == "Article":
+            return self.article_by_id(gid)
+        if kind not in ("Product", "Collection"):
+            raise ShopifyError(f"対象外の ID: {gid}")
+        d = self._gql("query($id: ID!) { x: %s(id: $id) { %s } }" % (kind.lower(), self._SHOP_FIELDS), {"id": gid})
+        return self._shop_item(d["x"]) if d.get("x") else None
+
+    def scopes(self) -> set[str]:
+        d = self._gql("{ currentAppInstallation { accessScopes { handle } } }")
+        return {s["handle"] for s in d["currentAppInstallation"]["accessScopes"]}
+
     def recently_updated_articles(self, since_iso: str) -> list[dict]:
         d = self._gql("""query($q: String!) { articles(first: 100, query: $q, sortKey: UPDATED_AT, reverse: true) {
                            nodes { handle title updatedAt blog { handle } } } }""",
@@ -153,12 +182,12 @@ class Shopify:
     def products_with_reviews(self) -> list[dict]:
         """販売中の全商品とレビュー（poingpong.reviews の JSON）。投稿者名を含むので、呼び出し側で必ず落とす。"""
         return self._pages("""query($a: String) { products(first: 25, after: $a, query: "status:active", sortKey: ID) {
-            pageInfo { hasNextPage endCursor } nodes { legacyResourceId handle title onlineStoreUrl
+            pageInfo { hasNextPage endCursor } nodes { legacyResourceId handle title onlineStoreUrl seo { title }
               reviews: metafield(namespace: "poingpong", key: "reviews") { value } } } }""", "products")
 
     def collections(self) -> list[dict]:
         return self._pages("""query($a: String) { collections(first: 100, after: $a) {
-            pageInfo { hasNextPage endCursor } nodes { handle title } } }""", "collections")
+            pageInfo { hasNextPage endCursor } nodes { handle title seo { title } } } }""", "collections")
 
     def article_titles(self) -> list[dict]:
         nodes = self._pages("""query($a: String) { articles(first: 100, after: $a) {
@@ -180,7 +209,33 @@ class Shopify:
         return d["tableData"]["rows"] if d["tableData"] else []
 
     # ---- 書き込み（唯一の書き込み口）
-    def update_article_seo(self, gid: str, values: dict, current: dict) -> None:
+    def update_seo(self, gid: str, values: dict, current: dict) -> None:
+        """values の項目だけを変える。current は直前に読んだ同じページ（item_by_id の戻り値）。"""
+        if current["id"] != gid:
+            raise ShopifyError(f"読み込んだページと書き込み先が違います: {gid}")
+        if gid.startswith("gid://shopify/Article/"):
+            self._update_article_seo(gid, values, current)
+        elif gid.startswith("gid://shopify/Product/"):
+            self._update_shop_seo("productUpdate", "product", "ProductUpdateInput", gid, values, current)
+        elif gid.startswith("gid://shopify/Collection/"):
+            self._update_shop_seo("collectionUpdate", "collection", "CollectionUpdateInput", gid, values, current)
+        else:
+            raise ShopifyError(f"書き換えられない種類です: {gid}")
+
+    def _update_shop_seo(self, mutation: str, arg: str, input_type: str, gid: str, values: dict, current: dict) -> None:
+        unknown = set(values) - {"seo_title", "seo_description"}
+        if unknown:
+            raise ShopifyError(f"商品・コレクションで書き込みが許可されていない項目: {sorted(unknown)}")
+        # 片方だけ送るともう片方がどうなるかに頼らず、両方を明示する（空文字は未設定に戻す）
+        seo = {"title": values.get("seo_title", current["seo_title"]),
+               "description": values.get("seo_description", current["seo_description"])}
+        d = self._gql("mutation($x: %s!) { r: %s(%s: $x) { %s { id } userErrors { field message } } }"
+                      % (input_type, mutation, arg, arg), {"x": {"id": gid, "seo": seo}})
+        if d["r"]["userErrors"]:
+            raise ShopifyError(f"{mutation} が拒否されました: {d['r']['userErrors']}")
+        log(f"Shopify 更新: {gid} {sorted(values)}")
+
+    def _update_article_seo(self, gid: str, values: dict, current: dict) -> None:
         """記事の3項目を values の値にする。空文字の SEO 項目は削除（未設定に戻す）。
         current は直前に読んだ記事（metafield の型を合わせるため）。"""
         unknown = set(values) - set(FIELDS)

@@ -18,6 +18,7 @@ import changes as C
 import tasks as T
 from checks import claim_warnings, notation_problems, numbers, unknown_numbers
 from common import JST, connect_db, load_config, log, normpage, pct, resolve, shift
+from kw_history import norm
 from shopify import FIELD_LABEL, Shopify, body_text, headings
 from slackbot import SlackBot
 from weekly import call_claude, extract_json, f_ctr, f_pos
@@ -158,10 +159,19 @@ def task_block(t: dict) -> str:
             f"\n- 検索語: {t['target_query'] or '-'}\n- 根拠: {t['evidence']}\n- 作業: {t['action']}")
 
 
+def page_kind(url: str) -> str:
+    return {"products": "商品", "collections": "コレクション"}.get(url.split("/")[1], "記事")
+
+
+def title_label(url: str) -> str:
+    return {"商品": "商品名", "コレクション": "コレクション名"}.get(page_kind(url), FIELD_LABEL["title"])
+
+
 def article_block(a: dict) -> str:
     hs = headings(a["body"])
-    return ("# 記事の現在の状態（Shopify）\n"
-            f"- URL: {a['url']}\n- 記事タイトル: {a['title']}\n- SEO タイトル: {a['seo_title'] or '（未設定。記事タイトルが使われる）'}\n"
+    label = title_label(a["url"])
+    return (f"# {page_kind(a['url'])}の現在の状態（Shopify）\n"
+            f"- URL: {a['url']}\n- {label}: {a['title']}\n- SEO タイトル: {a['seo_title'] or f'（未設定。{label}が使われる）'}\n"
             f"- SEO 説明文: {a['seo_description'] or '（未設定）'}\n- 最終更新: {a['updated_at']}\n"
             "- 見出し:\n" + ("\n".join(f"  - {h}" for h in hs) or "  （なし）")
             + f"\n- 本文の冒頭: {body_text(a['body'], 1200)}")
@@ -204,7 +214,8 @@ def make_draft(cfg: dict, conn, task: dict, art: dict, feedback: str = "", previ
     m = Material(conn, cfg)
     m.page_total(art["url"])
     m.page_queries(art["url"])
-    prompt = (resolve("prompts/draft_title.md").read_text(encoding="utf-8") + "\n\n" + task_block(task) + "\n\n"
+    is_article = page_kind(art["url"]) == "記事"
+    prompt = (resolve("prompts/draft_title.md" if is_article else "prompts/draft_shop.md").read_text(encoding="utf-8") + "\n\n" + task_block(task) + "\n\n"
               + article_block(art) + "\n\n# 材料（GSC 確定データ）\n" + m.text())
     if previous:
         prompt += ("\n\n# 前回の案（担当者が作り直しを求めた）\n" + json.dumps(previous, ensure_ascii=False, indent=1)
@@ -220,7 +231,13 @@ def make_draft(cfg: dict, conn, task: dict, art: dict, feedback: str = "", previ
             problems, d = [f"JSON として読めません: {e}"], None
             continue
         d = {k: (v.strip() if isinstance(v, str) else v) for k, v in d.items()}
+        if not is_article:
+            d["title"] = art["title"]  # 商品名・コレクション名は変えない
         problems, warns = check_draft(d, art, m.ids, known)
+        if not is_article:
+            missing = [w for w in task["target_query"].split() if norm(w) not in norm(d.get("seo_title") or "")]
+            if missing:
+                warns.append(f"SEO タイトルに検索語の「{'」「'.join(missing)}」が入っていません")
         log(f"下書きの検査（{attempt}回目）: " + ("合格" if not problems else "；".join(problems)))
         if not problems:
             return d, warns
@@ -236,10 +253,11 @@ def draft_text(row: dict, task: dict, warns: list[str], expires: str, redo: bool
            f"対象: <https://fore-ma.com{row['url']}|{row['url']}>"]
     for f in C.SEO_FIELDS:
         b, a = row[f"{f}_before"], row[f"{f}_after"]
+        label = title_label(row["url"]) if f == "title" else FIELD_LABEL[f]
         if a == b:
-            out.append(f"*{FIELD_LABEL[f]}*（変更なし）: {show(b)}")
+            out.append(f"*{label}*（変更なし）: {show(b)}")
         else:
-            out += [f"*{FIELD_LABEL[f]}*", f"　前: {show(b)}", f"　後: {a}（{len(a)}字）"]
+            out += [f"*{label}*", f"　前: {show(b)}", f"　後: {a}（{len(a)}字）"]
     out.append(f"理由: {row['reason']}")
     if warns:
         out.append(":warning: " + "；".join(warns))
@@ -270,12 +288,13 @@ def recently_updated(cfg: dict, art: dict) -> bool:
 
 def do_title(cfg, conn, shop, bot, task, crow, force, dry_run) -> str:
     """戻り値は結果の短い説明（ログ・まとめ用）。"""
-    art = shop.article_by_path(task["target_page"])
+    art = shop.item_by_path(task["target_page"])
     if not art:
-        return f"{task['id']}: 記事 {task['target_page']} が Shopify に見つかりません（下書きなし）"
+        return f"{task['id']}: {task['target_page']} が Shopify に見つかりません（下書きなし）"
     if any(r["article_id"] == art["id"] and r["status"] == C.PENDING for r in crow):
-        return f"{task['id']}: 同じ記事に承認待ちの下書きがあります（下書きなし）"
-    if recently_updated(cfg, art) and not force:
+        return f"{task['id']}: 同じページに承認待ちの下書きがあります（下書きなし）"
+    # 商品の更新日時は在庫の増減でも動くため、記事だけで見る
+    if page_kind(art["url"]) == "記事" and recently_updated(cfg, art) and not force:
         return (f"{task['id']}: 記事が {art['updated_at'][:10]} に更新済み（直近{cfg['approval']['recent_update_days']}日以内）"
                 "のため、効果を待って下書きしません")
     d, warns = make_draft(cfg, conn, task, art)
@@ -477,7 +496,9 @@ def main() -> None:
     bot = None if args.dry_run else SlackBot(cfg)
     results = []
     for t in targets:
-        if t["kind"] == "title":
+        # 未開拓キーワードの商品・コレクションは、ID を指定した時だけ作り直せる（通常は keywords_reply.py が作る）
+        shop_seo = args.task_ids and t["area"] == "未開拓キーワード" and t["target_page"].startswith(("/products/", "/collections/"))
+        if t["kind"] == "title" or shop_seo:
             if not args.task_ids and any(r["task_id"] == t["id"] for r in crow):
                 continue
             results.append(do_title(cfg, conn, shop, bot, t, crow, args.force, args.dry_run))
