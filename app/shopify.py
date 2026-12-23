@@ -141,6 +141,44 @@ class Shopify:
                 "SEO タイトル": x["seo"]["title"] or "（未設定）", "SEO 説明文": x["seo"]["description"] or "（未設定）",
                 "最終更新": x["updatedAt"]}
 
+    def _pages(self, query: str, root: str) -> list[dict]:
+        out, after = [], None
+        while True:
+            c = self._gql(query, {"a": after})[root]
+            out += c["nodes"]
+            if not c["pageInfo"]["hasNextPage"]:
+                return out
+            after = c["pageInfo"]["endCursor"]
+
+    def products_with_reviews(self) -> list[dict]:
+        """販売中の全商品とレビュー（poingpong.reviews の JSON）。投稿者名を含むので、呼び出し側で必ず落とす。"""
+        return self._pages("""query($a: String) { products(first: 25, after: $a, query: "status:active", sortKey: ID) {
+            pageInfo { hasNextPage endCursor } nodes { legacyResourceId handle title onlineStoreUrl
+              reviews: metafield(namespace: "poingpong", key: "reviews") { value } } } }""", "products")
+
+    def collections(self) -> list[dict]:
+        return self._pages("""query($a: String) { collections(first: 100, after: $a) {
+            pageInfo { hasNextPage endCursor } nodes { handle title } } }""", "collections")
+
+    def article_titles(self) -> list[dict]:
+        nodes = self._pages("""query($a: String) { articles(first: 100, after: $a) {
+            pageInfo { hasNextPage endCursor } nodes { handle title isPublished blog { handle } } } }""", "articles")
+        return [{"url": f"/blogs/{n['blog']['handle']}/{n['handle']}", "title": n["title"]}
+                for n in nodes if n["isPublished"]]
+
+    def shopifyql(self, q: str) -> list[dict] | None:
+        """ShopifyQL（読み取り）。権限（read_reports と保護された顧客データ レベル2）が無ければ None。"""
+        try:
+            d = self._gql("query($q: String!) { shopifyqlQuery(query: $q) { parseErrors tableData { rows } } }", {"q": q})
+        except ShopifyError as e:
+            if "Access denied" in str(e) or "ACCESS_DENIED" in str(e):
+                return None
+            raise
+        d = d["shopifyqlQuery"]
+        if d["parseErrors"]:
+            raise ShopifyError(f"ShopifyQL エラー: {str(d['parseErrors'])[:300]}")
+        return d["tableData"]["rows"] if d["tableData"] else []
+
     # ---- 書き込み（唯一の書き込み口）
     def update_article_seo(self, gid: str, values: dict, current: dict) -> None:
         """記事の3項目を values の値にする。空文字の SEO 項目は削除（未設定に戻す）。

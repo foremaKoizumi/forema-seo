@@ -25,6 +25,8 @@ watchlist = "watchlist.toml"
 work = "work"
 backup = "backup/gsc"
 changes = "changes.csv"
+history = "history.csv"
+kw_state = "data/kw_state.json"
 
 [slack]
 # SLACK_WEBHOOK_URL=... を書いたファイル（権限600）
@@ -75,3 +77,26 @@ lowctr_min_impressions = 150
 max_rows = 15
 # 実施から何日たったタスクを効果検証するか（前後それぞれこの日数で比べる）
 verify_days = 28
+
+[keywords]
+# 未開拓キーワード発掘（毎月1日と15日。app/keywords.py）
+window_days = 90
+# 表示回数の合計がこれ未満なら「圏外」
+min_impressions = 10
+# クリック0で、加重平均順位がこれ以上なら「埋もれ」
+buried_position = 11.0
+candidates_min = 40
+candidates_max = 60
+# 「方法」「原因」など読むだけで済む語の上限（割合）
+read_share_max = 0.20
+# 2回目以降に読み直す過去のレビューの件数（最後に使ってから長いものを優先）
+old_reviews = 300
+# 1回の Claude 呼び出しに渡すレビューの文字数
+chunk_chars = 65000
+main_count = 5
+max_count = 10
+# 提案した語（未回答・見送り）を再び提案しない日数。採用・実施済みは永久に再提案しない
+skip_days = 365
+# 番号の返信を受け付ける日数
+reply_days = 14
+verify_days = 90

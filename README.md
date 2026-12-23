@@ -7,6 +7,8 @@ fore-ma.com の SEO 改善を自動化する仕組み。Google Search Console（
 - **承認制の自動実行（週次の直後と、10分ごと）**: 種類が「タイトル変更」のタスクは下書きを Slack に投稿し、
   担当者が ✅ を付けたものだけ Shopify に反映する。種類が「調査」のタスクは調べた結果を投稿する
 
+- **未開拓キーワード発掘（毎月1日と15日の 7:23）**: 検索でほぼ表示されていない、需要のありそうな語を最大5件（＋予備）提案する
+
 Shopify に書き込むのは **ブログ記事の記事タイトル・SEO タイトル・SEO 説明文の3項目だけ**（`app/shopify.py`）。
 本文・URL・商品・価格・コレクション・テーマは書き換えない（提案まで）。設計は `docs/approval_design.md`。
 
@@ -27,6 +29,21 @@ Shopify に書き込むのは **ブログ記事の記事タイトル・SEO タ�
 - 記録は `changes.csv`（変更前・変更後・日時。GitHub で見られる）。反映すると `tasks.csv` は「実施済み」と実施日が自動で入る
 - 7日を過ぎた後の取り消しは `.venv/bin/python app/changes.py revert C001`（Claude に「C001 を戻して」でもよい）
 
+## 未開拓キーワード発掘（毎月2回）
+
+1. お客様の声（レビュー、権限があればサイト内検索）から Claude が検索語の候補を40〜60語作る
+2. GSC の直近90日の全クエリと照合し、**プログラムが**判定する。圏外=表示の合計が10未満／埋もれ=クリック0かつ11位以下／それ以外は対象外
+3. 残りを Claude が最大10語に絞り、上位5語を本命、残りを予備として Slack に送る
+4. スレッドに `1,3` と返信すると採用（`見送り 2`、投稿に ❌ ですべて見送り）。10分以内に tasks.csv へ追加し、変更案をスレッドに投稿する。Shopify は変更しない
+5. 実施したら tasks.csv を「実施済み」にする（いつもどおり）。90日後の結果が、次の回の通知の末尾に載る
+
+- 1日〜14日の回と15日以降の回で、それぞれ1度だけ送る。失敗した時は `bin/run.sh keywords` を手で動かせばよい
+- 記録は `history.csv`。未回答・見送りは12か月、採用・実施済みは永久に再提案しない。予備のまま採用されなかった語は再び候補になる
+- 番号の返信は投稿から14日間受け付ける
+- 声の件数・点数の合計・順番はプログラムが計算する。読んだレビューの ID は `data/kw_state.json`
+- 投稿者名・メール・電話番号は Claude に渡す前に消し、保存もしない
+- サイト内検索と、90日後の売上（定期便を除く）には、アプリ forema-seo-bot の `read_reports` と保護された顧客データ（レベル2）の権限が要る。無ければその旨を通知に書いて続行し、権限が付けば自動で使い始める
+
 ## 構成
 
 ```
@@ -34,7 +51,8 @@ cron（ユーザー seo の crontab、時刻は日本時間）
  ├─ 毎日 7:00   bin/run.sh daily  : fetch_gsc.py → anomaly_check.py →（異常時のみ）Slack
  ├─ 月曜 7:30   bin/run.sh weekly : fetch_gsc.py → weekly.py（集計 → claude -p → 検査 → Slack・tasks.csv）→ backup.py
  │                                 → draft.py（タイトル変更の下書き・調査報告を Slack へ）
- └─ 10分ごと    bin/run.sh poll   : approve.py（承認待ちが無ければ何もせず終了。✅ → Shopify に反映）
+ ├─ 1日・15日 7:23 bin/run.sh keywords : keywords.py（未開拓キーワード → Slack・history.csv）
+ └─ 10分ごと    bin/run.sh poll   : keywords_reply.py（番号の返信）、approve.py（承認待ちが無ければ何もせず終了。✅ → Shopify に反映）
  失敗したらどのジョブも Slack にエラー通知（ログの末尾つき）
 ```
 
@@ -53,6 +71,9 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 | `app/changes.py` | 変更記録 `changes.csv`、手動の取り消し |
 | `prompts/draft_title.md` / `prompts/investigate.md` | 下書き・調査の指示文 |
 | `changes.csv` | 承認制の変更の記録 |
+| `app/keywords.py` / `app/keywords_reply.py` / `app/kw_history.py` | 未開拓キーワードの発掘／番号の返信の処理／記録と GSC の判定 |
+| `prompts/kw_*.md` | 未開拓キーワードの指示文（候補・絞り込み・変更案） |
+| `history.csv` | 未開拓キーワードの提案の履歴 |
 | `bin/run.sh` | cron の入口（ロック、ログ、失敗通知） |
 | `prompts/weekly.md` | 週次分析の指示文（自由に編集してよい） |
 | `config.toml` | 閾値・期間などの設定 |
@@ -97,6 +118,7 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 | 承認制の期限・取り消し期間・1日の上限・直近更新の日数・承認者 | `config.toml` の `[approval]` |
 | 承認制を止める | `config.toml` の `[approval] enabled = false` |
 | 下書き・調査の書き方 | `prompts/draft_title.md` / `prompts/investigate.md` |
+| 未開拓キーワードの判定基準・件数・再提案しない日数 | `config.toml` の `[keywords]` |
 | 実行時刻 | VPS で `crontab -e`（ユーザー seo） |
 
 ## タスクの状態を更新する
@@ -120,6 +142,8 @@ cron（ユーザー seo の crontab、時刻は日本時間）
 bin/run.sh daily                                   # cron と同じ動き（ログは logs/）
 .venv/bin/python app/draft.py T007 --dry-run       # 下書き・調査を表示だけ（--force で直近更新の記事も対象）
 .venv/bin/python app/draft.py T007                 # 下書き・調査を Slack に投稿
+.venv/bin/python app/keywords.py --test-output work/keywords_test.md   # 未開拓キーワード（送信・記録なし）
+.venv/bin/python app/keywords.py --check "犬 ふりかけ"   # GSC の判定だけ
 .venv/bin/python app/changes.py list               # 承認制の変更の一覧
 ```
 
